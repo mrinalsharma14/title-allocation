@@ -6,8 +6,53 @@ class AdminDashboard {
     }
 
     init() {
-        this.loadTitleManagement();
         this.attachEventListeners();
+        CohortContext.mount();
+        CohortContext.onChange(() => this.onCohortChanged(), 'admin-dashboard');
+        CohortContext.ready().then(() => this.onCohortChanged());
+    }
+
+    // Everything on screen belongs to one cohort, so switching cohort resets the working state.
+    onCohortChanged() {
+        // may be called twice in a row (ready + change event) and before the dashboard is drawn
+        clearTimeout(this._cohortTimer);
+        this._cohortTimer = setTimeout(async () => {
+            if (!localStorage.getItem('token')) return;
+            await CohortContext.whenElement('#admin-content');
+            this._applyCohort();
+        }, 60);
+    }
+
+    _applyCohort() {
+        this.pendingAllocationChanges = {};
+        this.supervisors = [];
+        this.allStudentChoices = [];
+        window.adminDashboardSupervisors = null;
+
+        if (!CohortContext.currentId) {
+            if (CohortContext.isSysAdmin()) {
+                this.loadModuleManagement();
+            } else {
+                $('#admin-content').html(`
+                    <div class="bg-white rounded-lg shadow p-6 text-center text-gray-600">
+                        ${CohortContext.cohorts.length > 1
+                            ? 'Please choose a module / cohort above to continue.'
+                            : 'You have not been given access to any cohort yet. Please contact the system administrator.'}
+                    </div>`);
+            }
+            return;
+        }
+        // same default view as before: the overview of student choices
+        this.loadStudentChoices();
+    }
+
+    // System administrator only: modules, cohorts and module-admin access
+    loadModuleManagement() {
+        return CohortContext.renderManagement('#admin-content');
+    }
+
+    stopPropagation(e) {
+        e.stopPropagation();
     }
 
     attachEventListeners() {
@@ -380,7 +425,7 @@ class AdminDashboard {
 
             await Swal.fire({
                 title: 'Success!',
-                text: response.message || 'Changes saved successfully!',
+                text: (response.message || 'Changes saved successfully!') + (response.secondMarkersNeedRegeneration ? ' Second markers were already generated for this cohort and may no longer follow the rules: open "Second Markers" and click Regenerate.' : ''),
                 icon: 'success',
                 confirmButtonText: 'OK',
                 confirmButtonColor: '#10B981'
@@ -666,7 +711,7 @@ class AdminDashboard {
         const roleOptions = `
     <option value="student">Student</option>
     <option value="supervisor">Supervisor</option>
-    <option value="moduleAdmin">Module Admin</option>
+    ${CohortContext.isSysAdmin() ? '<option value="moduleAdmin">Module Admin</option>' : ''}
 `;
 
         content.html(`
@@ -696,6 +741,15 @@ class AdminDashboard {
                 </div>
             </div>
             
+            <!-- Add existing supervisors -->
+            <div class="bg-green-50 border border-green-200 rounded-lg p-4 mb-6 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h3 class="text-lg font-semibold text-green-800">Existing supervisors</h3>
+                    <p class="text-sm text-green-700">Add supervisors who already have an account to this cohort. No need to create them again.</p>
+                </div>
+                <button id="add-existing-supervisors-btn" class="bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700">Add existing supervisors</button>
+            </div>
+
             <!-- Create User Form -->
             <div class="bg-blue-50 border border-blue-200 rounded-lg p-6 mb-6">
                 <h3 class="text-lg font-semibold text-blue-800 mb-4">Create New User</h3>
@@ -765,6 +819,11 @@ class AdminDashboard {
                 <div class="bg-white border border-blue-200 rounded-lg p-4">
                     <h4 class="font-semibold text-blue-800 mb-2">Upload Users CSV</h4>
                     <form id="bulk-upload-form" enctype="multipart/form-data" class="flex items-end space-x-4">
+                        <div class="w-72">
+                            <label class="block text-sm font-medium mb-2">Add users to cohort *</label>
+                            <select id="bulk-upload-cohort" required class="w-full border rounded px-3 py-2"></select>
+                            <p class="text-xs text-gray-500 mt-1">Students join this cohort. Supervisors are added to it with the capacity in the file (an existing supervisor keeps their other cohorts).</p>
+                        </div>
                         <div class="flex-1">
                             <label class="block text-sm font-medium mb-2">CSV File</label>
                             <input type="file" id="bulk-upload-file" accept=".csv" required
@@ -786,14 +845,18 @@ class AdminDashboard {
                 <h4 class="font-semibold text-yellow-800 mb-2">CSV Format Instructions</h4>
                 <div class="text-sm text-yellow-700 space-y-1">
                     <p><strong>Required columns:</strong> username, password, role, name, email, capacity</p>
-                    <p><strong>Role values:</strong> student, supervisor, admin</p>
-                    <p><strong>Capacity:</strong> Only required for supervisors (number of students they can supervise)</p>
+                    <p><strong>Role values:</strong> student, supervisor</p>
+                    <p><strong>Capacity:</strong> Only required for supervisors: how many students they supervise <em>in the selected cohort</em></p>
+                    <p>A supervisor who already exists is not duplicated - they are added to the selected cohort with this capacity.</p>
                     <p><strong>Example:</strong> student1,password123,student,John Doe,john@example.com,</p>
                     <p><strong>Example:</strong> prof1,password123,supervisor,Dr. Smith,smith@example.com,5</p>
                 </div>
             </div>
         </div>
     `);
+
+        CohortContext.fillSelect('#bulk-upload-cohort', CohortContext.currentId);
+        $('#add-existing-supervisors-btn').on('click', () => this.addExistingSupervisors());
 
         // Load users data
         this.loadUsersData();
@@ -830,6 +893,12 @@ class AdminDashboard {
             return;
         }
 
+        const uploadCohortId = $('#bulk-upload-cohort').val();
+        if (!uploadCohortId) {
+            await SweetAlert.error('Please choose the cohort the users should be added to');
+            return;
+        }
+
         const formData = new FormData();
         formData.append('file', file);
 
@@ -839,7 +908,7 @@ class AdminDashboard {
             const response = await $.ajax({
                 url: '/api/users/bulk-upload',
                 method: 'POST',
-                headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') },
+                headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token'), 'X-Cohort-Id': uploadCohortId },
                 data: formData,
                 processData: false,
                 contentType: false,
@@ -848,39 +917,28 @@ class AdminDashboard {
 
             SweetAlert.close();
 
-            // In the success message part of handleBulkUpload:
+            const uploadedCohort = CohortContext.cohorts.find(c => c._id === uploadCohortId);
             let successMessage = `
   <div class="text-left">
-    <p><strong>${response.message}</strong></p>
+    <p><strong>${this.escapeHtml(response.message)}</strong></p>
     <div class="mt-3 space-y-1 text-sm">
-      <p>🎓 <strong>Students:</strong> ${response.totalStudentCount}</p>
-      ${response.supervisorCount !== undefined ? `<p>👨‍🏫 <strong>Supervisors:</strong> ${response.supervisorCount}</p>` : ''}
-      <p>📊 <strong>Total Capacity:</strong> ${response.totalSupervisorCapacity}</p>
-      ${response.capacityUtilization ? `<p>📈 <strong>Capacity Utilization:</strong> ${response.capacityUtilization}</p>` : ''}
-      <p>✅ <strong>Created:</strong> ${response.createdCount} users</p>
+      ${uploadedCohort ? `<p><strong>Cohort:</strong> ${this.escapeHtml(CohortContext.label(uploadedCohort))}</p>` : ''}
+      <p><strong>Students:</strong> ${response.totalStudentCount}</p>
+      ${response.supervisorCount !== undefined ? `<p><strong>Supervisors:</strong> ${response.supervisorCount}</p>` : ''}
+      <p><strong>Total Capacity:</strong> ${response.totalSupervisorCapacity}</p>
+      ${response.capacityUtilization ? `<p><strong>Capacity Utilization:</strong> ${response.capacityUtilization}</p>` : ''}
+      <p><strong>Created:</strong> ${response.createdCount} users</p>
+      ${response.addedToCohortCount ? `<p>? <strong>Existing supervisors added to this cohort:</strong> ${response.addedToCohortCount}</p>` : ''}
     </div>
-// `;
-
-            //             // Build success message with details
-            //             let successMessage = `
-            //       <div class="text-left">
-            //         <p><strong>${response.message}</strong></p>
-            //         <div class="mt-3 space-y-1 text-sm">
-            //           <p>🎓 <strong>Students:</strong> ${response.totalStudentCount}</p>
-            //           <p>👨‍🏫 <strong>Supervisors:</strong> ${response.supervisorCount}</p>
-            //           <p>📊 <strong>Total Capacity:</strong> ${response.totalSupervisorCapacity}</p>
-            //           ${response.capacityUtilization ? `<p>📈 <strong>Capacity Utilization:</strong> ${response.capacityUtilization}</p>` : ''}
-            //           <p>✅ <strong>Created:</strong> ${response.createdCount} users</p>
-            //         </div>
-            //     `;
+`;
 
             // Handle warnings if they exist
             if (response.warnings && response.warnings.length > 0) {
                 successMessage += `
         <div class="mt-3 p-2 bg-yellow-50 border border-yellow-200 rounded">
-          <p class="font-semibold text-yellow-800">⚠️ Warnings (${response.warnings.length}):</p>
+          <p class="font-semibold text-yellow-800">Warnings (${response.warnings.length}):</p>
           <ul class="text-xs text-yellow-700 mt-1 max-h-32 overflow-y-auto">
-            ${response.warnings.slice(0, 8).map(warning => `<li class="truncate">• ${this.escapeHtml(warning)}</li>`).join('')}
+            ${response.warnings.slice(0, 8).map(warning => `<li class="truncate">� ${this.escapeHtml(warning)}</li>`).join('')}
             ${response.warnings.length > 8 ? `<li>... and ${response.warnings.length - 8} more warnings</li>` : ''}
           </ul>
         </div>
@@ -891,10 +949,10 @@ class AdminDashboard {
             if (response.createdUsers && response.createdUsers.length > 0) {
                 successMessage += `
         <div class="mt-3 p-2 bg-green-50 border border-green-200 rounded">
-          <p class="font-semibold text-green-800">📝 Created Users (${response.createdUsers.length}):</p>
+          <p class="font-semibold text-green-800">?? Created Users (${response.createdUsers.length}):</p>
           <ul class="text-xs text-green-700 mt-1 max-h-32 overflow-y-auto">
             ${response.createdUsers.slice(0, 10).map(user =>
-                    `<li class="truncate">• ${this.escapeHtml(user.username)} (${user.role}) - ${this.escapeHtml(user.name)}</li>`
+                    `<li class="truncate">� ${this.escapeHtml(user.username)} (${user.role}) - ${this.escapeHtml(user.name)}</li>`
                 ).join('')}
             ${response.createdUsers.length > 10 ? `<li>... and ${response.createdUsers.length - 10} more users</li>` : ''}
           </ul>
@@ -933,7 +991,7 @@ class AdminDashboard {
             <p class="font-semibold text-red-700 mb-3">${serverError.message || 'Validation errors found:'}</p>
             <div class="bg-red-50 border border-red-200 rounded p-3 max-h-60 overflow-y-auto">
               <ul class="text-sm text-red-700 space-y-1">
-                ${errors.map(err => `<li>• ${this.escapeHtml(err)}</li>`).join('')}
+                ${errors.map(err => `<li>� ${this.escapeHtml(err)}</li>`).join('')}
               </ul>
               ${serverError.errors.length > 10 ?
                             `<p class="text-xs text-red-600 mt-2">... and ${serverError.errors.length - 10} more errors</p>` : ''}
@@ -975,7 +1033,7 @@ class AdminDashboard {
                     title: 'Upload Completed with Network Issue',
                     html: `
           <div class="text-left">
-            <p>✅ Users were created successfully, but there was a network issue receiving the confirmation.</p>
+            <p>? Users were created successfully, but there was a network issue receiving the confirmation.</p>
             <p class="mt-2 text-sm text-gray-600">Please check the users list to verify the upload was complete.</p>
           </div>
         `,
@@ -1016,12 +1074,11 @@ student1,password123,student,Student One,student1@live.mdx.ac.uk,
 student2,password123,student,Student Two,student2@live.mdx.ac.uk,
 supervisor1,password123,supervisor,Dr. Supervisor One,supervisor1@mdx.ac.mu,5
 supervisor2,password123,supervisor,Prof. Supervisor Two,supervisor2@mdx.ac.mu,3
-admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
 
 # Instructions:
 # - Required columns: username, password, role, name, email, capacity
-# - Role must be one of: student, supervisor, moduleAdmin
-# - Capacity: Only required for supervisors (number of students they can supervise)
+# - Role must be one of: student, supervisor
+# - Capacity: Only required for supervisors (number of students they supervise in the chosen cohort)
 # - Email: Use university email format
 # - Remove instruction lines (starting with #) before uploading
 # - Save as CSV (Comma delimited) format`;
@@ -1090,6 +1147,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                 method: 'POST',
                 headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') },
                 contentType: 'application/json',
+                noCohort: userData.role === 'moduleAdmin',
                 data: JSON.stringify(userData)
             });
 
@@ -1164,14 +1222,14 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
                     <div class="bg-gray-50 border rounded-lg p-4 text-center">
                         <div class="text-2xl font-bold ${allocationCompleted ? 'text-green-600' : 'text-gray-400'}">
-                            ${allocationCompleted ? '✓' : '○'}
+                            ${allocationCompleted ? '?' : '?'}
                         </div>
                         <div class="text-sm font-medium mt-2">Allocation Run</div>
                         <div class="text-xs text-gray-500">Process Completed</div>
                     </div>
                     <div class="bg-gray-50 border rounded-lg p-4 text-center">
                         <div class="text-2xl font-bold ${allocationPublished ? 'text-green-600' : 'text-yellow-600'}">
-                            ${allocationPublished ? '✓' : '○'}
+                            ${allocationPublished ? '?' : '?'}
                         </div>
                         <div class="text-sm font-medium mt-2">Published Status</div>
                         <div class="text-xs text-gray-500">Visible to Users</div>
@@ -1192,13 +1250,13 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                             <p>2. <strong>Review Results</strong> - Check allocations and make adjustments if needed</p>
                             <p>3. <strong>Publish</strong> - Make allocations visible to students and supervisors</p>
                         ` : !allocationPublished ? `
-                            <p>✓ Allocation process completed</p>
-                            <p>✓ Results are ready for review</p>
-                            <p>→ <strong>Ready to publish</strong> to students and supervisors</p>
+                            <p>? Allocation process completed</p>
+                            <p>? Results are ready for review</p>
+                            <p>? <strong>Ready to publish</strong> to students and supervisors</p>
                         ` : `
-                            <p>✓ Allocation process completed</p>
-                            <p>✓ Results published to users</p>
-                            <p>→ Students and supervisors can view their allocations</p>
+                            <p>? Allocation process completed</p>
+                            <p>? Results published to users</p>
+                            <p>? Students and supervisors can view their allocations</p>
                         `}
                     </div>
                 </div>
@@ -1332,6 +1390,54 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
         }
     }
 
+
+    async addExistingSupervisors() {
+        let list;
+        try {
+            list = await $.ajax({ url: '/api/users/available-supervisors', method: 'GET', headers: { Authorization: 'Bearer ' + localStorage.getItem('token') } });
+        } catch (e) {
+            return SweetAlert.error((e.responseJSON && e.responseJSON.message) || 'Could not load supervisors');
+        }
+        if (!list.length) return Swal.fire({ icon: 'info', title: 'Nothing to add', text: 'Every existing supervisor is already in this cohort.' });
+        const esc = (t) => $('<div>').text(t == null ? '' : t).html();
+        const r = await Swal.fire({
+            title: 'Add existing supervisors',
+            width: 620,
+            showCancelButton: true,
+            confirmButtonText: 'Add to cohort',
+            html: `<input id="sup-pick-search" class="border rounded px-3 py-2 w-full mb-2" placeholder="Search by name or username">
+                   <label class="flex items-center gap-2 text-sm mb-2 text-left"><input type="checkbox" id="sup-pick-all"> Select all shown</label>
+                   <div id="sup-pick-list" style="max-height:320px;overflow:auto;text-align:left" class="border rounded">
+                   ${list.map((s) => `<label class="sup-pick-row flex items-center gap-2 px-3 py-2 border-b" data-text="${esc((s.name + ' ' + s.username).toLowerCase())}">
+                        <input type="checkbox" class="sup-pick" value="${esc(s._id)}"> <span>${esc(s.name)} <span class="text-gray-500 text-xs">(${esc(s.username)})</span></span></label>`).join('')}
+                   </div>
+                   <p class="text-xs text-gray-500 mt-2 text-left">They are added with capacity 0; set the capacity afterwards in the user list.</p>`,
+            didOpen: () => {
+                $('#sup-pick-search').on('input', (e) => {
+                    const q = $(e.target).val().toLowerCase();
+                    $('.sup-pick-row').each((_, el) => $(el).toggle($(el).data('text').includes(q)));
+                });
+                $('#sup-pick-all').on('change', (e) => $('.sup-pick-row:visible .sup-pick').prop('checked', $(e.target).is(':checked')));
+            },
+            preConfirm: () => {
+                const v = $('.sup-pick:checked').map((_, el) => el.value).get();
+                if (!v.length) { Swal.showValidationMessage('Select at least one supervisor'); return false; }
+                return v;
+            }
+        });
+        if (!r.isConfirmed) return;
+        try {
+            const res = await $.ajax({
+                url: '/api/users/add-supervisors', method: 'POST', contentType: 'application/json',
+                headers: { Authorization: 'Bearer ' + localStorage.getItem('token') },
+                data: JSON.stringify({ supervisorIds: r.value })
+            });
+            await SweetAlert.success(res.message);
+            this.loadUsersData();
+        } catch (e) {
+            SweetAlert.error((e.responseJSON && e.responseJSON.message) || 'Could not add supervisors');
+        }
+    }
 
     async loadUsersData() {
         try {
@@ -1523,14 +1629,14 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
         try {
             SweetAlert.loading('Deleting user...');
 
-            await $.ajax({
+            const deleted = await $.ajax({
                 url: `/api/users/${userId}`,
                 method: 'DELETE',
                 headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') }
             });
 
             SweetAlert.close();
-            await SweetAlert.success(`User ${username} deleted successfully!`);
+            await SweetAlert.success((deleted && deleted.message) || `User ${username} deleted successfully!`);
 
             // Reload users list
             this.loadUsersData();
@@ -2000,11 +2106,23 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                 headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') }
             });
 
-            const preferenceDeadline = response.preferenceDeadline ?
-                new Date(response.preferenceDeadline).toISOString().slice(0, 16) : '';
+            // dates are shown in the admin's own local time, exactly as typed, and sent to the server as exact moments
+            const pad2 = (n) => String(n).padStart(2, '0');
+            const toLocalInput = (v) => {
+                if (!v) return '';
+                const x = new Date(v);
+                return `${x.getFullYear()}-${pad2(x.getMonth() + 1)}-${pad2(x.getDate())}T${pad2(x.getHours())}:${pad2(x.getMinutes())}`;
+            };
+            const preferenceDeadline = toLocalInput(response.preferenceDeadline);
 
-            const titleSubmissionDeadline = response.titleSubmissionDeadline ?
-                new Date(response.titleSubmissionDeadline).toISOString().slice(0, 16) : '';
+            const preferenceOpenAt = response.preferenceOpenAt ? (() => {
+                const x = new Date(response.preferenceOpenAt);
+                return `${x.getFullYear()}-${pad2(x.getMonth() + 1)}-${pad2(x.getDate())}T${pad2(x.getHours())}:${pad2(x.getMinutes())}`;
+            })() : '';
+            const prefNotOpen = !response.preferenceOpenAt || new Date() < new Date(response.preferenceOpenAt);
+            const prefClosed = response.preferenceDeadline && new Date() > new Date(response.preferenceDeadline);
+
+            const titleSubmissionDeadline = toLocalInput(response.titleSubmissionDeadline);
 
             const allocationStatus = response.allocationCompleted ? 'completed' : 'not completed';
 
@@ -2041,6 +2159,26 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
         <!-- Student Preference Deadline -->
         <div class="border rounded-lg p-6">
           <h3 class="text-lg font-semibold mb-4 text-blue-700">Student Preferences</h3>
+          <form id="preference-open-form" class="mb-6 pb-6 border-b">
+            <div class="mb-4">
+              <label class="block text-sm font-medium mb-2">Preferences Open From</label>
+              <input type="datetime-local" id="preference-open-at"
+                     class="w-full border rounded px-3 py-2"
+                     value="${preferenceOpenAt}">
+              <p class="text-sm text-gray-500 mt-1">
+                Before this date students can view and search the titles but cannot choose preferences.
+                Until a date is set, students cannot choose preferences.
+              </p>
+            </div>
+            <div class="flex justify-between">
+              <button type="button" id="clear-preference-deadline" class="text-red-500 hover:text-red-700">
+                Clear Open Date
+              </button>
+              <button type="submit" class="bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600">
+                Save Open Date
+              </button>
+            </div>
+          </form>
           <form id="preference-deadline-form">
             <div class="mb-4">
               <label class="block text-sm font-medium mb-2">Preference Deadline</label>
@@ -2080,8 +2218,8 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
             <div class="space-y-2">
             <div>
                 <span class="font-medium">Student Preference Editing:</span>
-                <span class="ml-2 ${response.preferenceDeadline && new Date() > new Date(response.preferenceDeadline) ? 'text-red-600' : 'text-green-600'}">
-                ${response.preferenceDeadline && new Date() > new Date(response.preferenceDeadline) ? 'DISABLED (Deadline passed)' : 'ENABLED'}
+                <span class="ml-2 ${prefNotOpen ? 'text-yellow-600' : (prefClosed ? 'text-red-600' : 'text-green-600')}">
+                ${prefNotOpen ? 'NOT OPEN YET (students can browse titles only)' : (prefClosed ? 'DISABLED (Deadline passed)' : 'ENABLED')}
                 </span>
             </div>
             <div>
@@ -2136,6 +2274,8 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
     attachEnhancedSystemSettingsEvents() {
         // Remove any existing event handlers to prevent duplicates
         $('#preference-deadline-form').off('submit');
+        $('#preference-open-form').off('submit');
+        $('#clear-preference-open-at').off('click');
         $('#title-submission-deadline-form').off('submit');
         $('#clear-preference-deadline').off('click');
         $('#clear-title-deadline').off('click');
@@ -2144,6 +2284,10 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
 
         // Save preference deadline
         $('#preference-deadline-form').on('submit', (e) => this.handleSavePreferenceDeadline(e));
+
+        // Preferences open from
+        $('#preference-open-form').on('submit', (e) => this.handleSavePreferenceOpenAt(e));
+        $('#clear-preference-open-at').on('click', () => this.handleClearPreferenceOpenAt());
 
         // Save title submission deadline
         $('#title-submission-deadline-form').on('submit', (e) => this.handleSaveTitleSubmissionDeadline(e));
@@ -2158,6 +2302,49 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
     }
 
     // Add these new methods for handling title submission deadline
+    async handleSavePreferenceOpenAt(e) {
+        e.preventDefault();
+        const opensAt = $('#preference-open-at').val();
+        if (!opensAt) {
+            await SweetAlert.error('Please select the date and time preferences open');
+            return;
+        }
+        try {
+            await $.ajax({
+                url: '/api/system-settings/preference-open-at',
+                method: 'POST',
+                headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') },
+                contentType: 'application/json',
+                data: JSON.stringify({ opensAt: new Date(opensAt).toISOString() })
+            });
+            await SweetAlert.success('Preference open date saved successfully!');
+            this.loadSystemSettings();
+        } catch (error) {
+            await SweetAlert.error('Error saving open date: ' + (error.responseJSON?.message || 'Unknown error'));
+        }
+    }
+
+    async handleClearPreferenceOpenAt() {
+        const result = await SweetAlert.confirm(
+            'Clear Open Date?',
+            'Students will not be able to choose preferences until a new open date is set. They can still browse the titles.'
+        );
+        if (!result.isConfirmed) return;
+        try {
+            await $.ajax({
+                url: '/api/system-settings/preference-open-at',
+                method: 'POST',
+                headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') },
+                contentType: 'application/json',
+                data: JSON.stringify({ opensAt: null })
+            });
+            await SweetAlert.success('Open date cleared');
+            this.loadSystemSettings();
+        } catch (error) {
+            await SweetAlert.error('Error clearing open date: ' + (error.responseJSON?.message || 'Unknown error'));
+        }
+    }
+
     async handleSaveTitleSubmissionDeadline(e) {
         e.preventDefault();
 
@@ -2174,7 +2361,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                 method: 'POST',
                 headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') },
                 contentType: 'application/json',
-                data: JSON.stringify({ deadline })
+                data: JSON.stringify({ deadline: new Date(deadline).toISOString() })
             });
 
             await SweetAlert.success('Title submission deadline saved successfully!');
@@ -2200,7 +2387,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                 method: 'POST',
                 headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') },
                 contentType: 'application/json',
-                data: JSON.stringify({ deadline })
+                data: JSON.stringify({ deadline: new Date(deadline).toISOString() })
             });
 
             await SweetAlert.success('Preference deadline saved successfully!');
@@ -2226,7 +2413,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                 method: 'POST',
                 headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') },
                 contentType: 'application/json',
-                data: JSON.stringify({ deadline })
+                data: JSON.stringify({ deadline: new Date(deadline).toISOString() })
             });
 
             await SweetAlert.success('Title submission deadline saved successfully!');
@@ -2361,7 +2548,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                 method: 'POST',
                 headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') },
                 contentType: 'application/json',
-                data: JSON.stringify({ deadline })
+                data: JSON.stringify({ deadline: new Date(deadline).toISOString() })
             });
 
             await SweetAlert.success('Preference deadline saved successfully!');
@@ -2505,7 +2692,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                     `;
 
                     supervisors.forEach(supervisor => {
-                        const status = supervisor.remaining > 0 ? '🟢' : '🔴';
+                        const status = supervisor.remaining > 0 ? '??' : '??';
                         html += `<option value="${supervisor.supervisor._id}">${status} ${supervisor.supervisor.name} (${supervisor.remaining}/${supervisor.capacity})</option>`;
                     });
 
@@ -2681,7 +2868,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
             if (conflicts.length === 0) {
                 html += `
                 <div class="text-center py-8 text-gray-500">
-                    <div class="text-4xl mb-4">✅</div>
+                    <div class="text-4xl mb-4">?</div>
                     <p class="text-lg">No capacity conflicts found!</p>
                     <p class="mt-2">All approved custom titles have been allocated within supervisor capacity limits.</p>
                 </div>
@@ -2689,7 +2876,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
             } else {
                 html += `
                 <div class="bg-yellow-50 border border-yellow-200 rounded-lg p-4 mb-6">
-                    <h3 class="font-semibold text-yellow-800 mb-2">⚠️ Capacity Conflicts Detected</h3>
+                    <h3 class="font-semibold text-yellow-800 mb-2">?? Capacity Conflicts Detected</h3>
                     <p class="text-yellow-700 text-sm">
                         The following approved custom titles cannot be allocated because their assigned supervisors have reached capacity.
                         You need to either reassign them to other supervisors or reject the custom titles.
@@ -2731,7 +2918,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <!-- Reassign Option -->
                                 <div class="border rounded-lg p-4 bg-white">
-                                    <h5 class="font-semibold text-green-700 mb-2">🔄 Reassign to Another Supervisor</h5>
+                                    <h5 class="font-semibold text-green-700 mb-2">?? Reassign to Another Supervisor</h5>
                                     <form class="reassign-form" data-student-id="${conflict.studentId}">
                                         <div class="mb-3">
                                             <select class="w-full border rounded px-3 py-2 text-sm new-supervisor-select" required>
@@ -2741,7 +2928,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                     // Add supervisor options with CORRECT capacity info
                     supervisors.forEach(supervisor => {
                         const remaining = supervisor.remainingCapacity;
-                        const status = remaining > 0 ? '🟢' : '🔴';
+                        const status = remaining > 0 ? '??' : '??';
 
                         html += `<option value="${supervisor.supervisorId}" ${remaining <= 0 ? 'disabled' : ''}>
                                 ${status} ${supervisor.supervisorName} (${remaining}/${supervisor.capacity} remaining)
@@ -2759,7 +2946,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
 
                                 <!-- Reject Option -->
                                 <div class="border rounded-lg p-4 bg-white">
-                                    <h5 class="font-semibold text-red-700 mb-2">❌ Reject Custom Title</h5>
+                                    <h5 class="font-semibold text-red-700 mb-2">? Reject Custom Title</h5>
                                     <form class="reject-form" data-student-id="${conflict.studentId}">
                                         <div class="mb-3">
                                             <textarea class="w-full border rounded px-3 py-2 text-sm" rows="2" 
@@ -2935,8 +3122,8 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
 
             $('#admin-content').html(`
                 <div class="bg-white rounded-lg shadow p-6">
-                    <h2 class="text-2xl font-bold mb-4 text-green-600">Allocation Complete</h2>
-                    <div class="bg-green-50 border border-green-200 rounded-lg p-4">
+                    <h2 class="text-2xl font-bold mb-4 ${response.success === false ? 'text-yellow-600' : 'text-green-600'}">${response.success === false ? 'Allocation Finished With Issues' : 'Allocation Complete'}</h2>
+                    <div class="${response.success === false ? 'bg-yellow-50 border border-yellow-200' : 'bg-green-50 border border-green-200'} rounded-lg p-4">
                         <p class="text-green-800"><strong>${response.message}</strong></p>
                         <p class="text-green-700 mt-2">Total allocations: <strong>${response.allocations}</strong></p>
                         ${response.statistics ? `
@@ -2947,6 +3134,9 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                                     <li>Custom Titles: ${response.statistics.studentsWithApprovedCustomTitles}</li>
                                     <li>Regular Allocations: ${response.statistics.studentsWithRegularAllocations}</li>
                                     <li>Unallocated: ${response.statistics.unallocatedStudents}</li>
+ ${response.statistics.preferenceStats ? `<li>Got their 1st / 2nd / 3rd / 4th / 5th choice: ${['rank1','rank2','rank3','rank4','rank5'].map(k => response.statistics.preferenceStats[k] ?? 0).join(' / ')}</li>` : ''}
+                                    <li>Given "To decide with supervisor" (all choices taken): ${response.statistics.studentsUnmatched ?? 0}</li>
+                                    <li>Keeping their title with a different supervisor (supervisor full): ${response.statistics.studentsWithReassignedSupervisor ?? 0}</li>
                                 </ul>
                             </div>
                         ` : ''}
@@ -3592,28 +3782,34 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
     }
 
 
-    // Add this method to the AdminDashboard class
+    // Second markers are generated per cohort and stored. The status banner tells the admin whether the
+    // stored result still follows all the rules for the CURRENT supervision.
     loadSecondMarkerAssignment() {
         const content = $('#admin-content');
         content.html(`
         <div class="bg-white rounded-lg shadow p-6">
             <h2 class="text-2xl font-bold mb-6">Second Marker Assignment</h2>
-            
+
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
                 <div class="bg-blue-50 border border-blue-200 rounded-lg p-4">
                     <h3 class="font-semibold text-blue-800 mb-2">Assignment Rules</h3>
                     <ul class="text-sm text-blue-700 space-y-1">
-                        <li>• Each supervisor second marks exactly the same number of students they supervise</li>
-                        <li>• Supervisors cannot be second markers for their own students</li>
-                        <li>• Minimizes the number of different second marker pairs</li>
+                        <li>� Each academic second-marks exactly as many dissertations as they supervise</li>
+                        <li>� Nobody second-marks a student they supervise</li>
+                        <li>� Every dissertation has exactly one second marker, and nobody is assigned twice</li>
+                        <li>� Allocation is automatic and can be regenerated at any time</li>
+                        <li>� Workload is counted per cohort; the fewest distinct supervisor pairings are preferred</li>
                     </ul>
                 </div>
-                
+
                 <div class="bg-green-50 border border-green-200 rounded-lg p-4">
                     <h3 class="font-semibold text-green-800 mb-2">Actions</h3>
                     <div class="space-y-2">
                         <button id="assign-second-markers-btn" class="w-full bg-green-500 text-white px-4 py-2 rounded hover:bg-green-600">
                             Assign Second Markers
+                        </button>
+                        <button id="regenerate-second-markers-btn" class="w-full bg-yellow-500 text-white px-4 py-2 rounded hover:bg-yellow-600">
+                            Regenerate (new valid allocation)
                         </button>
                         <button id="view-second-markers-btn" class="w-full bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600">
                             View Current Assignments
@@ -3621,44 +3817,78 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
                     </div>
                 </div>
             </div>
-            
+
+            <div id="second-marker-status" class="mb-6"></div>
             <div id="second-marker-results" class="mt-6">
                 <!-- Results will be displayed here -->
             </div>
         </div>
     `);
 
-        // Event listeners
         $('#assign-second-markers-btn').on('click', () => this.assignSecondMarkers());
+        $('#regenerate-second-markers-btn').on('click', () => this.assignSecondMarkers(true));
         $('#view-second-markers-btn').on('click', () => this.viewSecondMarkerAssignments());
+        this.loadSecondMarkerStatus();
+    }
+
+    async loadSecondMarkerStatus() {
+        const box = $('#second-marker-status');
+        try {
+            const s = await $.ajax({
+                url: '/api/second-markers/status',
+                method: 'GET',
+                headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') }
+            });
+
+            if (!s.exists) {
+                box.html(`<div class="bg-gray-50 border rounded-lg p-4 text-sm text-gray-700">No second markers have been assigned for this cohort yet.</div>`);
+            } else if (s.isValid) {
+                box.html(`<div class="bg-green-50 border border-green-200 rounded-lg p-4 text-sm text-green-800">
+                    ? The stored allocation follows all rules for the current supervision${s.generatedAt ? ` (generated ${new Date(s.generatedAt).toLocaleString()})` : ''}.</div>`);
+            } else {
+                const items = (s.violations || []).slice(0, 10).map(v => `<li>${this.escapeHtml(v.message)}</li>`).join('');
+                box.html(`<div class="bg-red-50 border border-red-200 rounded-lg p-4 text-sm text-red-800">
+                    <p class="font-semibold mb-1">? The stored allocation is no longer valid (supervision has changed). Click "Regenerate".</p>
+                    <ul class="list-disc list-inside">${items}</ul>
+                    ${(s.violations || []).length > 10 ? `<p class="mt-1">� and ${s.violations.length - 10} more</p>` : ''}</div>`);
+            }
+        } catch (error) {
+            box.html('');
+        }
     }
 
     // Add these methods to the AdminDashboard class
-    async assignSecondMarkers() {
+    async assignSecondMarkers(regenerate = false) {
         try {
             const result = await SweetAlert.confirm(
-                'Assign Second Markers',
-                'This will assign second markers to all allocated students based on the optimization rules. Continue?'
+                regenerate ? 'Regenerate Second Markers' : 'Assign Second Markers',
+                regenerate
+                    ? 'This replaces the current second markers with a new allocation that follows all the rules. Continue?'
+                    : 'This will assign second markers to all allocated students based on the rules. Any existing allocation for this cohort is replaced. Continue?'
             );
 
             if (!result.isConfirmed) return;
 
-            SweetAlert.loading('Assigning second markers...');
+            SweetAlert.loading(regenerate ? 'Regenerating second markers...' : 'Assigning second markers...');
 
             const response = await $.ajax({
-                url: '/api/second-markers/assign',
+                url: regenerate ? '/api/second-markers/regenerate' : '/api/second-markers/assign',
                 method: 'POST',
-                headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') }
+                headers: { 'Authorization': 'Bearer ' + localStorage.getItem('token') },
+                contentType: 'application/json',
+                data: '{}'
             });
 
             SweetAlert.close();
 
-            await SweetAlert.success('Second markers assigned successfully!');
+            await SweetAlert.success(regenerate ? 'Second markers regenerated successfully!' : 'Second markers assigned successfully!');
             this.displaySecondMarkerResults(response);
+            this.loadSecondMarkerStatus();
 
         } catch (error) {
             SweetAlert.close();
-            await SweetAlert.error('Error assigning second markers: ' + (error.responseJSON?.message || error.statusText));
+            // The server explains WHY (e.g. someone supervises more than half the cohort, or a student has no supervisor)
+            await SweetAlert.error((error.responseJSON?.message || error.statusText || 'Unknown error'));
         }
     }
 
@@ -3674,6 +3904,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
 
             SweetAlert.close();
             this.displaySecondMarkerAssignments(response);
+            this.loadSecondMarkerStatus();
 
         } catch (error) {
             SweetAlert.close();
@@ -3688,7 +3919,7 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
     <div class="bg-green-50 border border-green-200 rounded-lg p-4 mb-6">
         <h3 class="font-semibold text-green-800 mb-2">Assignment Completed Successfully</h3>
         <p class="text-green-700">Assigned second markers for ${data.assignments.length} students.</p>
-        <p class="text-green-700">Pairing Efficiency: ${data.statistics.pairingEfficiency} (higher is better)</p>
+        ${data.statistics && data.statistics.pairingEfficiency ? `<p class="text-green-700">Pairing Efficiency: ${data.statistics.pairingEfficiency} (higher is better)</p>` : ''}
     </div>
 `;
 
@@ -3702,8 +3933,8 @@ admin2,password123,admin,Admin User,admin2@mdx.ac.mu,
 
             data.statistics.supervisorPairStats.forEach(stat => {
                 const balanceStatus = stat.isBalanced ?
-                    '<span class="text-green-600">✓ Balanced</span>' :
-                    '<span class="text-red-600">✗ Imbalanced</span>';
+                    '<span class="text-green-600">? Balanced</span>' :
+                    '<span class="text-red-600">? Imbalanced</span>';
 
                 html += `
             <div class="bg-white border rounded-lg p-4">

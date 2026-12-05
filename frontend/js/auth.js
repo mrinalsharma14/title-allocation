@@ -159,6 +159,15 @@ class Auth {
     loadAdminDashboard(content) {
         content.html(`
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+        <div class="bg-white p-6 rounded-lg shadow cursor-pointer hover:shadow-lg transition-shadow" id="select-cohort-card">
+            <h3 class="text-lg font-semibold mb-2">Module / Cohort</h3>
+            <p class="text-gray-600 text-sm cohort-tile-current">Click to choose the module / cohort you are working on</p>
+        </div>
+        ${this.user.role === 'admin' ? `
+        <div class="bg-white p-6 rounded-lg shadow cursor-pointer hover:shadow-lg transition-shadow" id="cohort-management-card">
+            <h3 class="text-lg font-semibold mb-2">Modules &amp; Cohorts</h3>
+            <p class="text-gray-600 text-sm">Create modules and cohorts, give module admins access</p>
+        </div>` : ''}
         <div class="bg-white p-6 rounded-lg shadow cursor-pointer hover:shadow-lg transition-shadow" id="manage-titles-card">
             <h3 class="text-lg font-semibold mb-2">Title Management</h3>
             <p class="text-gray-600 text-sm">Manage and approve supervisor titles</p>
@@ -216,6 +225,19 @@ class Auth {
     </div>
     <div id="admin-content" class="mt-6"></div>
     `);
+
+        // Module / cohort tiles
+        $('#select-cohort-card').on('click', () => {
+            if (window.CohortContext) window.CohortContext.openPicker();
+        });
+
+        $('#cohort-management-card').on('click', () => {
+            if (window.adminDashboard) {
+                window.adminDashboard.loadModuleManagement();
+            } else if (window.CohortContext) {
+                window.CohortContext.renderManagement('#admin-content');
+            }
+        });
 
         // Add click handlers (existing ones remain the same)
         $('#manage-titles-card').on('click', () => {

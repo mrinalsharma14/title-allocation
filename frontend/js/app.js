@@ -43,7 +43,7 @@ class App {
     }
 
     initGlobalListeners() {
-        console.log('Initializing global listeners with caching support');
+        // console.log('Initializing global listeners with caching support');
 
         // Global logout handler to clear cache
         $(document).on('click', '#logout-btn', () => {
@@ -91,10 +91,10 @@ class App {
         const startTime = Date.now();
 
         try {
-            console.log(`[API] Making request to: ${url}`);
+            // console.log(`[API] Making request to: ${url}`);
             const data = await this.apiCache.call(url, options);
             const duration = Date.now() - startTime;
-            console.log(`[API] Request completed in ${duration}ms: ${url}`);
+            // console.log(`[API] Request completed in ${duration}ms: ${url}`);
             return data;
         } catch (error) {
             const duration = Date.now() - startTime;
@@ -105,7 +105,7 @@ class App {
             const cachedData = this.apiCache.cacheManager.get(cacheKey);
 
             if (cachedData && this.isNetworkError(error)) {
-                console.log(`[API] Using cached data as fallback for: ${url}`);
+                // console.log(`[API] Using cached data as fallback for: ${url}`);
                 this.showWarning('Using cached data (offline mode)');
                 return cachedData;
             }
@@ -162,7 +162,7 @@ class App {
 
     // Refresh stale cache when coming online
     async refreshStaleCache() {
-        console.log('[Cache] Refreshing stale cache entries');
+        // console.log('[Cache] Refreshing stale cache entries');
         const user = JSON.parse(localStorage.getItem('user') || 'null');
         if (!user) return;
 
@@ -185,7 +185,7 @@ class App {
         // Refresh in background without blocking UI
         urlsToRefresh.forEach(url => {
             this.apiCache.call(url).then(() => {
-                console.log(`[Cache] Refreshed: ${url}`);
+                // console.log(`[Cache] Refreshed: ${url}`);
             }).catch(error => {
                 console.warn(`[Cache] Refresh failed for ${url}:`, error);
             });
@@ -194,7 +194,7 @@ class App {
 
     // Periodic cache maintenance
     performCacheMaintenance() {
-        console.log('[Cache] Performing periodic maintenance');
+        // console.log('[Cache] Performing periodic maintenance');
 
         // Clean up expired entries
         window.cacheManager.cleanupExpired();
@@ -327,13 +327,13 @@ class App {
             }
         });
 
-        console.log(`[Cache] Cleared ${clearedCount} entries matching pattern: ${pattern}`);
+        // console.log(`[Cache] Cleared ${clearedCount} entries matching pattern: ${pattern}`);
         return clearedCount;
     }
 
     // Preload data for specific user role
     preloadRoleSpecificData(role) {
-        console.log(`[Cache] Preloading data for role: ${role}`);
+        // console.log(`[Cache] Preloading data for role: ${role}`);
 
         const preloadUrls = {
             student: [
@@ -400,7 +400,7 @@ $(document).ajaxError(function (event, jqxhr, settings, thrownError) {
         const cachedData = window.cacheManager.get(cacheKey);
 
         if (cachedData) {
-            console.log('Server error - using cached data as fallback');
+            // console.log('Server error - using cached data as fallback');
             SweetAlert.warning('Server temporarily unavailable. Using cached data.');
         } else {
             SweetAlert.error(errorMessage);
@@ -414,7 +414,7 @@ $(document).ajaxError(function (event, jqxhr, settings, thrownError) {
         const cachedData = window.cacheManager.get(cacheKey);
 
         if (cachedData) {
-            console.log('Network error - using cached data as fallback');
+            // console.log('Network error - using cached data as fallback');
             SweetAlert.warning('Network connection lost. Using cached data.');
         } else {
             SweetAlert.error('Network error. Please check your connection.');
@@ -437,7 +437,7 @@ $(document).ready(() => {
 
     // Add cache stats to console for debugging
     if (typeof console !== 'undefined' && window.app) {
-        console.log('Cache stats:', window.app.getCacheStats());
+        // console.log('Cache stats:', window.app.getCacheStats());
     }
 });
 

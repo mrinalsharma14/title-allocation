@@ -72,7 +72,7 @@ class CacheManager {
                     localStorage.removeItem(key);
                 }
             });
-            console.log('All cache cleared');
+            // console.log('All cache cleared');
         } catch (error) {
             console.warn('Cache clear all failed:', error);
         }

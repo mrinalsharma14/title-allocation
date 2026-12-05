@@ -1,19 +1,22 @@
 const express = require('express');
 const { auth, authorize } = require('../middleware/auth');
+const { resolveCohort, assertCohortAccess, requireActiveCohort, isCohortWritable, ARCHIVED_MESSAGE } = require('../middleware/scope');
 const Title = require('../models/Title');
+const User = require('../models/User');
 
 const router = express.Router();
 
-// Get titles based on user role
-router.get('/', auth, async (req, res) => {
+// Get titles based on user role (always limited to the cohort(s) the user belongs to)
+router.get('/', auth, resolveCohort({ required: false }), async (req, res) => {
   try {
     let titles;
     if (req.user.role === 'supervisor') {
-      titles = await Title.findBySupervisor(req.user._id);
+      // the selected cohort, or all of the supervisor's cohorts when none is selected
+      titles = await Title.findBySupervisor(req.user._id, req.cohortId || null);
     } else if (req.user.role === 'student') {
-      titles = await Title.getAllApproved();
+      titles = await Title.getAllApproved(req.cohortId);
     } else {
-      titles = await Title.getAll();
+      titles = await Title.getAll(req.cohortId || req.scopeCohortIds || null);
     }
     res.json(titles);
   } catch (error) {
@@ -21,16 +24,21 @@ router.get('/', auth, async (req, res) => {
   }
 });
 
-// Create title (Supervisor and Admin)
-router.post('/', auth, authorize('supervisor', 'admin', 'moduleAdmin'), async (req, res) => {
+// Create title (Supervisor and Admin) - a title belongs to exactly one cohort
+router.post('/', auth, authorize('supervisor', 'admin', 'moduleAdmin'), resolveCohort(), requireActiveCohort, async (req, res) => {
   try {
     const { title, description } = req.body;
+
+    if (req.user.role === 'supervisor' && !User.isInCohort(req.user, req.cohortId)) {
+      return res.status(403).json({ message: 'You are not a supervisor in this cohort' });
+    }
 
     const titleData = {
       title,
       description,
       supervisorId: req.user._id,
-      supervisorName: req.user.name
+      supervisorName: req.user.name,
+      cohortId: req.cohortId
     };
 
     const newTitle = await Title.create(titleData);
@@ -40,7 +48,7 @@ router.post('/', auth, authorize('supervisor', 'admin', 'moduleAdmin'), async (r
   }
 });
 
-// Update title status (Admin only)
+// Update title status (Admin only) - only for titles of a cohort the admin may manage
 router.patch('/:id/status', auth, authorize('admin', 'moduleAdmin'), async (req, res) => {
   try {
     const { id } = req.params;
@@ -50,6 +58,14 @@ router.patch('/:id/status', auth, authorize('admin', 'moduleAdmin'), async (req,
       return res.status(400).json({ message: 'Invalid status' });
     }
 
+    const existing = await Title.findById(id);
+    if (!existing) return res.status(404).json({ message: 'Title not found' });
+    if (!(await assertCohortAccess(req.user, existing.cohortId))) {
+      return res.status(403).json({ message: 'You do not have access to this title\'s cohort' });
+    }
+
+    if (!(await isCohortWritable(existing.cohortId))) return res.status(400).json({ message: ARCHIVED_MESSAGE });
+
     await Title.updateStatus(id, status);
     res.json({ message: `Title ${status} successfully` });
   } catch (error) {
@@ -57,7 +73,7 @@ router.patch('/:id/status', auth, authorize('admin', 'moduleAdmin'), async (req,
   }
 });
 
-// Update title (Admin only)
+// Update title
 router.put('/:id', auth, authorize('supervisor', 'admin', 'moduleAdmin'), async (req, res) => {
   try {
     const { id } = req.params;
@@ -73,6 +89,11 @@ router.put('/:id', auth, authorize('supervisor', 'admin', 'moduleAdmin'), async 
     if (req.user.role === 'supervisor' && existingTitle.supervisorId.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: 'You can only edit your own titles' });
     }
+    if (req.user.role !== 'supervisor' && !(await assertCohortAccess(req.user, existingTitle.cohortId))) {
+      return res.status(403).json({ message: 'You do not have access to this title\'s cohort' });
+    }
+
+    if (!(await isCohortWritable(existingTitle.cohortId))) return res.status(400).json({ message: ARCHIVED_MESSAGE });
 
     await Title.update(id, { title, description });
 
@@ -103,6 +124,11 @@ router.delete('/:id', auth, authorize('supervisor', 'admin', 'moduleAdmin'), asy
     if (req.user.role === 'supervisor' && title.supervisorId.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: 'You can only delete your own titles' });
     }
+    if (req.user.role !== 'supervisor' && !(await assertCohortAccess(req.user, title.cohortId))) {
+      return res.status(403).json({ message: 'You do not have access to this title\'s cohort' });
+    }
+
+    if (!(await isCohortWritable(title.cohortId))) return res.status(400).json({ message: ARCHIVED_MESSAGE });
 
     await Title.delete(id);
     res.json({ message: 'Title deleted successfully' });

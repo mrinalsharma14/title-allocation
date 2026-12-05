@@ -1,20 +1,35 @@
 const { getDB } = require('../config/database');
 const { ObjectId } = require('mongodb');
 
+const toId = (id) => (id instanceof ObjectId ? id : new ObjectId(id));
+
+// Filter for one student's preference. A student who re-sits a module has one preference per
+// cohort, so callers pass the cohort whenever they know it.
+const studentFilter = (studentId, cohortId) => {
+  const f = { studentId: new ObjectId(studentId) };
+  if (cohortId) f.cohortId = toId(cohortId);
+  return f;
+};
+
+const normalisePreferences = (prefs) =>
+  prefs.map((pref) => ({
+    titleId: toId(pref.titleId),
+    rank: Number(pref.rank),
+    title: pref.title,
+    supervisorName: pref.supervisorName
+  }));
+
 class Preference {
   static collection() {
     return getDB().collection('preferences');
   }
 
   static async create(preferenceData) {
+    const now = new Date();
     const preference = {
       studentId: new ObjectId(preferenceData.studentId),
-      preferences: preferenceData.preferences.map(pref => ({
-        titleId: new ObjectId(pref.titleId),
-        rank: pref.rank,
-        title: pref.title,
-        supervisorName: pref.supervisorName
-      })),
+      cohortId: preferenceData.cohortId ? toId(preferenceData.cohortId) : null,
+      preferences: normalisePreferences(preferenceData.preferences),
       customTitle: preferenceData.customTitle ? {
         title: preferenceData.customTitle.title,
         supervisorName: preferenceData.customTitle.supervisorName,
@@ -24,25 +39,48 @@ class Preference {
         approvedAt: null,
         rejectedReason: null
       } : null,
-      submittedAt: new Date(),
-      updatedAt: new Date()
+      submittedAt: now,
+      // "First come, first served" is decided by this timestamp. It moves whenever the STUDENT
+      // saves their preferences again - an administrator approving a custom title does not touch it.
+      lastSubmittedAt: now,
+      updatedAt: now
     };
 
     const result = await this.collection().insertOne(preference);
     return { ...preference, _id: result.insertedId };
   }
 
-  static async findByStudent(studentId) {
-    return await this.collection().findOne({ studentId: new ObjectId(studentId) });
+  static async findByStudent(studentId, cohortId = null) {
+    return await this.collection().findOne(studentFilter(studentId, cohortId));
   }
 
-  static async getAll() {
-    return await this.collection().find().toArray();
+  /** All preference documents of one cohort (or of several cohorts when an array is given). */
+  static async getAll(cohortIds) {
+    if (!cohortIds) return await this.collection().find().toArray();
+    const list = (Array.isArray(cohortIds) ? cohortIds : [cohortIds]).map(toId);
+    return await this.collection().find({ cohortId: { $in: list } }).toArray();
   }
 
-  static async update(studentId, updateData) {
+  /** Called when a student saves their preferences again. Stamps the first-come-first-served time. */
+  static async resubmit(studentId, { cohortId, preferences, customTitle }) {
+    const now = new Date();
     return await this.collection().updateOne(
-      { studentId: new ObjectId(studentId) },
+      studentFilter(studentId, cohortId),
+      {
+        $set: {
+          cohortId: cohortId ? toId(cohortId) : null,
+          preferences: normalisePreferences(preferences),
+          customTitle: customTitle || null,
+          lastSubmittedAt: now,
+          updatedAt: now
+        }
+      }
+    );
+  }
+
+  static async update(studentId, updateData, cohortId = null) {
+    return await this.collection().updateOne(
+      studentFilter(studentId, cohortId),
       {
         $set: {
           ...updateData,
@@ -52,11 +90,11 @@ class Preference {
     );
   }
 
-  static async updateCustomTitleStatus(studentId, status, approvedSupervisorId = null, rejectedReason = null) {
+  static async updateCustomTitleStatus(studentId, status, approvedSupervisorId = null, rejectedReason = null, cohortId = null) {
     const updateData = {
       'customTitle.status': status,
-      'customTitle.updatedAt': new Date(),
-      updatedAt: new Date()
+      'customTitle.updatedAt': new Date()
+      // NOTE: deliberately does not touch lastSubmittedAt - this is an admin action
     };
 
     if (status === 'approved' && approvedSupervisorId) {
@@ -69,19 +107,19 @@ class Preference {
     }
 
     return await this.collection().updateOne(
-      { studentId: new ObjectId(studentId) },
+      studentFilter(studentId, cohortId),
       { $set: updateData }
     );
   }
 
-  static async getByCustomTitleStatus(status) {
-    return await this.collection().find({
-      'customTitle.status': status
-    }).toArray();
+  static async getByCustomTitleStatus(status, cohortId) {
+    const filter = { 'customTitle.status': status };
+    if (cohortId) filter.cohortId = toId(cohortId);
+    return await this.collection().find(filter).toArray();
   }
 
-  static async deleteByStudent(studentId) {
-    return await this.collection().deleteOne({ studentId: new ObjectId(studentId) });
+  static async deleteByStudent(studentId, cohortId = null) {
+    return await this.collection().deleteOne(studentFilter(studentId, cohortId));
   }
 }
 

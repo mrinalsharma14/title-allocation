@@ -1,18 +1,27 @@
 const express = require('express');
 const { auth, authorize } = require('../middleware/auth');
+const { resolveCohort, requireActiveCohort } = require('../middleware/scope');
 const Preference = require('../models/Preference');
 const User = require('../models/User');
 const Allocation = require('../models/Allocation');
-const { ObjectId } = require('mongodb');
 
 const router = express.Router();
 
-// Get all custom titles with status (Admin only)
-router.get('/', auth, authorize('admin', 'moduleAdmin'), async (req, res) => {
+const admin = [auth, authorize('admin', 'moduleAdmin'), resolveCohort()];
+
+// The student must belong to the cohort the admin is working in
+async function preferenceInCohort(studentId, cohortId) {
+    const pref = await Preference.findByStudent(studentId, cohortId);
+    return pref && String(pref.cohortId) === String(cohortId) ? pref : null;
+}
+
+// Get all custom titles with status (selected cohort)
+router.get('/', ...admin, async (req, res) => {
     try {
-        const preferences = await Preference.getAll();
-        const students = await User.getAllByRole('student');
-        const supervisors = await User.getAllByRole('supervisor');
+        const cohortId = req.cohortId;
+        const preferences = await Preference.getAll(cohortId);
+        const students = await User.getStudentsInCohort(cohortId);
+        const supervisors = await User.getSupervisorsInCohort(cohortId);
 
         const customTitles = preferences
             .filter(pref => pref.customTitle && pref.customTitle.title)
@@ -44,9 +53,10 @@ router.get('/', auth, authorize('admin', 'moduleAdmin'), async (req, res) => {
     }
 });
 
-// Approve custom title (Admin only) - WITH CAPACITY CHECK
-router.post('/:studentId/approve', auth, authorize('admin', 'moduleAdmin'), async (req, res) => {
+// Approve custom title - WITH CAPACITY CHECK (capacity of the supervisor in THIS cohort)
+router.post('/:studentId/approve', ...admin, requireActiveCohort, async (req, res) => {
     try {
+        const cohortId = req.cohortId;
         const { studentId } = req.params;
         const { supervisorId } = req.body;
 
@@ -54,16 +64,20 @@ router.post('/:studentId/approve', auth, authorize('admin', 'moduleAdmin'), asyn
             return res.status(400).json({ message: 'Supervisor ID is required' });
         }
 
-        // Verify supervisor exists
+        if (!(await preferenceInCohort(studentId, cohortId))) {
+            return res.status(404).json({ message: 'Student preference not found in this cohort' });
+        }
+
+        // Verify supervisor exists and belongs to the cohort
         const supervisor = await User.findById(supervisorId);
-        if (!supervisor || supervisor.role !== 'supervisor') {
+        if (!supervisor || supervisor.role !== 'supervisor' || !User.isInCohort(supervisor, cohortId)) {
             return res.status(400).json({ message: 'Invalid supervisor' });
         }
 
         // Check supervisor current allocation count
-        const currentAllocations = await Allocation.findBySupervisor(supervisorId);
+        const currentAllocations = await Allocation.findBySupervisor(supervisorId, cohortId);
         const currentCount = currentAllocations ? currentAllocations.length : 0;
-        const supervisorCapacity = supervisor.capacity || 0;
+        const supervisorCapacity = User.capacityIn(supervisor, cohortId);
 
         // If supervisor is at capacity, return error with current allocation info
         if (currentCount >= supervisorCapacity) {
@@ -85,7 +99,7 @@ router.post('/:studentId/approve', auth, authorize('admin', 'moduleAdmin'), asyn
         }
 
         // If supervisor has capacity, approve normally
-        await Preference.updateCustomTitleStatus(studentId, 'approved', supervisorId);
+        await Preference.updateCustomTitleStatus(studentId, 'approved', supervisorId, null, req.cohortId);
 
         res.json({
             message: 'Custom title approved successfully',
@@ -99,13 +113,17 @@ router.post('/:studentId/approve', auth, authorize('admin', 'moduleAdmin'), asyn
     }
 });
 
-// Reject custom title (Admin only)
-router.post('/:studentId/reject', auth, authorize('admin', 'moduleAdmin'), async (req, res) => {
+// Reject custom title
+router.post('/:studentId/reject', ...admin, requireActiveCohort, async (req, res) => {
     try {
         const { studentId } = req.params;
         const { reason } = req.body;
 
-        await Preference.updateCustomTitleStatus(studentId, 'rejected', null, reason || 'No reason provided');
+        if (!(await preferenceInCohort(studentId, req.cohortId))) {
+            return res.status(404).json({ message: 'Student preference not found in this cohort' });
+        }
+
+        await Preference.updateCustomTitleStatus(studentId, 'rejected', null, reason || 'No reason provided', req.cohortId);
 
         res.json({ message: 'Custom title rejected successfully' });
     } catch (error) {

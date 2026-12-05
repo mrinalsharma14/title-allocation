@@ -16,6 +16,10 @@ const auth = async (req, res, next) => {
       return res.status(401).json({ message: 'Token is not valid' });
     }
 
+    if (user.disabled) {
+      return res.status(401).json({ message: 'This account is no longer active' });
+    }
+
     req.user = user;
     next();
   } catch (error) {
@@ -23,18 +27,12 @@ const auth = async (req, res, next) => {
   }
 };
 
+// Routes that list 'admin' are also open to moduleAdmin. What a moduleAdmin may actually see or
+// change is limited to their own modules by the cohort scope middleware (see middleware/scope.js).
 const authorize = (...roles) => {
   return (req, res, next) => {
-    //     if (!roles.includes(req.user.role)) {
-    //       return res.status(403).json({ message: 'Access denied' });
-    //     }
-    //     next();
-    //   };
-    // };
-
-    // Allow moduleAdmin to access admin routes
-    const effectiveRoles = roles.includes('admin') 
-      ? [...roles, 'moduleAdmin'] 
+    const effectiveRoles = roles.includes('admin')
+      ? [...roles, 'moduleAdmin']
       : roles;
 
     if (!effectiveRoles.includes(req.user.role)) {
@@ -44,7 +42,7 @@ const authorize = (...roles) => {
   };
 };
 
-// Add a special middleware for admin-only actions (like creating admins)
+// System administrator only (modules, cohorts, assigning module admins, creating admins)
 const requireAdmin = () => {
   return (req, res, next) => {
     if (req.user.role !== 'admin') {
@@ -54,4 +52,7 @@ const requireAdmin = () => {
   };
 };
 
-module.exports = { auth, authorize, requireAdmin };
+// admin or moduleAdmin
+const isAdminRole = (user) => !!user && (user.role === 'admin' || user.role === 'moduleAdmin');
+
+module.exports = { auth, authorize, requireAdmin, isAdminRole };

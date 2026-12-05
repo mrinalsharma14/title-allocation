@@ -4,8 +4,11 @@ class SupervisorDashboard {
     }
 
     init() {
-        this.loadDashboard();
         this.attachEventListeners();
+        CohortContext.mount();
+        // A supervisor may belong to several cohorts: everything shown is for the cohort chosen in the bar.
+        CohortContext.onChange(() => this.loadDashboard());
+        CohortContext.ready().then(() => this.loadDashboard());
     }
 
     attachEventListeners() {
@@ -36,6 +39,16 @@ class SupervisorDashboard {
 
         $('#view-titles-card').on('click', () => this.loadMyTitles());
         $('#view-students-card').on('click', () => this.loadStudentAllocations());
+
+        if (!CohortContext.currentId) {
+            $('#supervisor-content').html(`
+                <div class="bg-white rounded-lg shadow p-6 text-center text-gray-600">
+                    ${CohortContext.cohorts.length > 1
+                        ? 'Please choose a module / cohort above to see your titles and students.'
+                        : 'You have not been added to any cohort yet. Please contact your module administrator.'}
+                </div>`);
+            return;
+        }
 
         // Load titles by default
         this.loadMyTitles();
@@ -822,6 +835,7 @@ Cybersecurity Fundamentals"></textarea>
                                 <tr class="bg-gray-50">
                                     <th class="px-4 py-2 text-left">Student ID</th>
                                     <th class="px-4 py-2 text-left">Student Name</th>
+                                    <th class="px-4 py-2 text-left">Email</th>
                                     <th class="px-4 py-2 text-left">Allocated Title</th>
                                     <th class="px-4 py-2 text-left">Custom Title</th>
                                 </tr>
@@ -834,6 +848,7 @@ Cybersecurity Fundamentals"></textarea>
                         <tr class="border-t">
                             <td class="px-4 py-2">${allocation.studentUsername}</td>
                             <td class="px-4 py-2">${allocation.studentName}</td>
+                            <td class="px-4 py-2">${allocation.email || 'N/A'}</td>
                             <td class="px-4 py-2">${allocation.title}</td>
                             <td class="px-4 py-2">
                                 ${allocation.isCustomTitle ?

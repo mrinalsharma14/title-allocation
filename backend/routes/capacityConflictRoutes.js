@@ -1,18 +1,21 @@
 const express = require('express');
 const { auth, authorize } = require('../middleware/auth');
+const { resolveCohort, requireActiveCohort } = require('../middleware/scope');
 const Preference = require('../models/Preference');
 const Allocation = require('../models/Allocation');
 const User = require('../models/User');
-const { ObjectId } = require('mongodb');
 
 const router = express.Router();
 
-// Get capacity conflicts from the allocation process
-router.get('/conflicts', auth, authorize('admin', 'moduleAdmin'), async (req, res) => {
+const admin = [auth, authorize('admin', 'moduleAdmin'), resolveCohort()];
+
+// Get capacity conflicts from the allocation process (selected cohort only)
+router.get('/conflicts', ...admin, async (req, res) => {
     try {
+        const cohortId = req.cohortId;
         // Get current allocations to understand supervisor utilization
-        const allocations = await Allocation.getAll();
-        const supervisors = await User.getAllByRole('supervisor');
+        const allocations = await Allocation.getAll(cohortId);
+        const supervisors = await User.getSupervisorsInCohort(cohortId); // capacity = capacity in this cohort
 
         // Calculate current supervisor allocations
         const supervisorAllocations = new Map();
@@ -37,8 +40,8 @@ router.get('/conflicts', auth, authorize('admin', 'moduleAdmin'), async (req, re
         });
 
         // Get pending custom titles that need approval
-        const pendingCustomTitles = await Preference.getByCustomTitleStatus('pending');
-        const students = await User.getAllByRole('student');
+        const pendingCustomTitles = await Preference.getByCustomTitleStatus('pending', cohortId);
+        const students = await User.getStudentsInCohort(cohortId);
 
         const conflicts = [];
 
@@ -49,7 +52,7 @@ router.get('/conflicts', auth, authorize('admin', 'moduleAdmin'), async (req, re
                 let supervisor;
 
                 if (pref.customTitle.supervisorUsername) {
-                    supervisor = await User.findByUsername(pref.customTitle.supervisorUsername);
+                    supervisor = supervisors.find(s => s.username === pref.customTitle.supervisorUsername.toLowerCase().trim());
                 } else {
                     supervisor = supervisors.find(s => s.name === pref.customTitle.supervisorName);
                 }
@@ -122,16 +125,17 @@ router.get('/conflicts', auth, authorize('admin', 'moduleAdmin'), async (req, re
 });
 
 // Resolve capacity conflict and trigger re-allocation if needed
-router.post('/resolve', auth, authorize('admin', 'moduleAdmin'), async (req, res) => {
+router.post('/resolve', ...admin, requireActiveCohort, async (req, res) => {
     try {
+        const cohortId = req.cohortId;
         const { studentId, action, newSupervisorId, rejectReason } = req.body;
 
         if (!studentId || !action) {
             return res.status(400).json({ message: 'Student ID and action are required' });
         }
 
-        const preference = await Preference.findByStudent(studentId);
-        if (!preference || !preference.customTitle) {
+        const preference = await Preference.findByStudent(studentId, cohortId);
+        if (!preference || !preference.customTitle || String(preference.cohortId) !== String(cohortId)) {
             return res.status(404).json({ message: 'Student preference or custom title not found' });
         }
 
@@ -141,14 +145,14 @@ router.post('/resolve', auth, authorize('admin', 'moduleAdmin'), async (req, res
             }
 
             const newSupervisor = await User.findById(newSupervisorId);
-            if (!newSupervisor || newSupervisor.role !== 'supervisor') {
+            if (!newSupervisor || newSupervisor.role !== 'supervisor' || !User.isInCohort(newSupervisor, cohortId)) {
                 return res.status(400).json({ message: 'Invalid supervisor' });
             }
 
-            // Check if new supervisor has capacity
-            const currentAllocations = await Allocation.findBySupervisor(newSupervisorId);
+            // Check if new supervisor has capacity IN THIS COHORT
+            const currentAllocations = await Allocation.findBySupervisor(newSupervisorId, cohortId);
             const currentCount = currentAllocations ? currentAllocations.length : 0;
-            const supervisorCapacity = newSupervisor.capacity || 0;
+            const supervisorCapacity = User.capacityIn(newSupervisor, cohortId);
 
             if (currentCount >= supervisorCapacity) {
                 return res.status(400).json({
@@ -157,7 +161,7 @@ router.post('/resolve', auth, authorize('admin', 'moduleAdmin'), async (req, res
             }
 
             // Reassign to new supervisor
-            await Preference.updateCustomTitleStatus(studentId, 'approved', newSupervisorId);
+            await Preference.updateCustomTitleStatus(studentId, 'approved', newSupervisorId, null, cohortId);
 
             res.json({
                 message: `Custom title reassigned to ${newSupervisor.name}`,
@@ -167,7 +171,7 @@ router.post('/resolve', auth, authorize('admin', 'moduleAdmin'), async (req, res
 
         } else if (action === 'reject') {
             // Reject the custom title
-            await Preference.updateCustomTitleStatus(studentId, 'rejected', null, rejectReason || 'Capacity constraints');
+            await Preference.updateCustomTitleStatus(studentId, 'rejected', null, rejectReason || 'Capacity constraints', cohortId);
 
             res.json({
                 message: 'Custom title rejected due to capacity constraints',
@@ -177,7 +181,10 @@ router.post('/resolve', auth, authorize('admin', 'moduleAdmin'), async (req, res
         } else if (action === 'approve_with_override') {
             // Force approve even if at capacity (admin override)
             const supervisor = await User.findById(preference.customTitle.approvedSupervisorId);
-            await Preference.updateCustomTitleStatus(studentId, 'approved', preference.customTitle.approvedSupervisorId);
+            if (!supervisor) {
+                return res.status(400).json({ message: 'No supervisor has been chosen for this custom title yet' });
+            }
+            await Preference.updateCustomTitleStatus(studentId, 'approved', preference.customTitle.approvedSupervisorId, null, cohortId);
 
             res.json({
                 message: `Custom title force-approved for ${supervisor.name} (capacity override)`,
@@ -193,15 +200,23 @@ router.post('/resolve', auth, authorize('admin', 'moduleAdmin'), async (req, res
     }
 });
 
-// Get available supervisors with capacity
-router.get('/available-supervisors', auth, authorize('admin', 'moduleAdmin'), async (req, res) => {
+// Get available supervisors with capacity (selected cohort)
+router.get('/available-supervisors', ...admin, async (req, res) => {
     try {
-        const supervisors = await User.getAllByRole('supervisor');
-        const availableSupervisors = [];
+        const cohortId = req.cohortId;
+        const supervisors = await User.getSupervisorsInCohort(cohortId);
+        const allocations = await Allocation.getAll(cohortId);
+        const countBySupervisor = new Map();
+        allocations.forEach(a => {
+            if (a.supervisorId) {
+                const k = a.supervisorId.toString();
+                countBySupervisor.set(k, (countBySupervisor.get(k) || 0) + 1);
+            }
+        });
 
+        const availableSupervisors = [];
         for (const supervisor of supervisors) {
-            const allocations = await Allocation.findBySupervisor(supervisor._id);
-            const currentCount = allocations ? allocations.length : 0;
+            const currentCount = countBySupervisor.get(supervisor._id.toString()) || 0;
             const capacity = supervisor.capacity || 0;
 
             if (currentCount < capacity) {

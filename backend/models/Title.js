@@ -1,6 +1,8 @@
 const { getDB } = require('../config/database');
 const { ObjectId } = require('mongodb');
 
+const toId = (id) => (id instanceof ObjectId ? id : new ObjectId(id));
+
 class Title {
   static collection() {
     return getDB().collection('titles');
@@ -12,6 +14,7 @@ class Title {
       description: titleData.description,
       supervisorId: new ObjectId(titleData.supervisorId),
       supervisorName: titleData.supervisorName,
+      cohortId: titleData.cohortId ? toId(titleData.cohortId) : null,
       status: 'pending', // pending, approved, rejected
       createdAt: new Date(),
       updatedAt: new Date()
@@ -21,23 +24,28 @@ class Title {
     return { ...title, _id: result.insertedId };
   }
 
-  static async findBySupervisor(supervisorId) {
-    return await this.collection().find({ supervisorId: new ObjectId(supervisorId) }).toArray();
+  static async findBySupervisor(supervisorId, cohortId = null) {
+    const filter = { supervisorId: new ObjectId(supervisorId) };
+    if (cohortId) filter.cohortId = toId(cohortId);
+    return await this.collection().find(filter).toArray();
   }
 
-  static async getAllApproved() {
-    return await this.collection().find({ status: 'approved' }).toArray();
+  static async getAllApproved(cohortId) {
+    return await this.collection().find({ status: 'approved', cohortId: toId(cohortId) }).toArray();
   }
 
-  static async getAll() {
-    return await this.collection().find().toArray();
+  /** All titles of one cohort, or of several cohorts when an array is given. */
+  static async getAll(cohortIds) {
+    if (!cohortIds) return await this.collection().find().toArray();
+    const list = (Array.isArray(cohortIds) ? cohortIds : [cohortIds]).map(toId);
+    return await this.collection().find({ cohortId: { $in: list } }).toArray();
   }
 
   static async updateStatus(titleId, status) {
     return await this.collection().updateOne(
       { _id: new ObjectId(titleId) },
-      { 
-        $set: { 
+      {
+        $set: {
           status,
           updatedAt: new Date()
         }
@@ -48,7 +56,7 @@ class Title {
   static async update(titleId, updateData) {
     return await this.collection().updateOne(
       { _id: new ObjectId(titleId) },
-      { 
+      {
         $set: {
           ...updateData,
           updatedAt: new Date()
@@ -62,6 +70,7 @@ class Title {
   }
 
   static async findById(titleId) {
+    if (!titleId || !ObjectId.isValid(titleId.toString())) return null;
     return await this.collection().findOne({ _id: new ObjectId(titleId) });
   }
 }

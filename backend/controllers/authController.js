@@ -26,6 +26,11 @@ const login = async (req, res) => {
       return res.status(400).json({ message: 'Invalid credentials' });
     }
 
+    // Logins of students from an archived year are switched off (their records stay as history)
+    if (user.disabled) {
+      return res.status(403).json({ message: 'This account is no longer active. Please contact your module administrator.' });
+    }
+
     // Ensure JWT secret is set
     if (!process.env.JWT_SECRET) {
       throw new Error('JWT_SECRET is not configured');

@@ -31,12 +31,12 @@ class APICache {
         const cachedData = this.cacheManager.get(cacheKey);
 
         if (cachedData) {
-            console.log(`[Cache] Serving from cache: ${url}`);
+            // console.log(`[Cache] Serving from cache: ${url}`);
             return cachedData;
         }
 
         // Make API call and cache result
-        console.log(`[Cache] Making API call: ${url}`);
+        // console.log(`[Cache] Making API call: ${url}`);
         const data = await this.makeAPICall(url, options);
         
         if (data) {
@@ -81,7 +81,7 @@ class APICache {
                     // Invalidate cache for related endpoints
                     if (this.shouldInvalidate(key, url)) {
                         this.cacheManager.remove(key);
-                        console.log(`[Cache] Invalidated: ${key}`);
+                        // console.log(`[Cache] Invalidated: ${key}`);
                     }
                 }
             });

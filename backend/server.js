@@ -18,6 +18,8 @@ const notificationRoutes = require('./routes/notificationRoutes');
 const systemSettingsRoutes = require('./routes/systemSettingsRoutes');
 const capacityConflictRoutes = require('./routes/capacityConflictRoutes');
 const secondMarkerRoutes = require('./routes/secondMarkerRoutes');
+const moduleRoutes = require('./routes/moduleRoutes');
+const cohortRoutes = require('./routes/cohortRoutes');
 
 
 const { connectDB } = require('./config/database');
@@ -44,27 +46,64 @@ app.use(helmet({
 // Disable X-Powered-By header
 app.disable('x-powered-by');
 
-// Rate Limiting
-// ON LOGIN PAGE
+// Rate limiting - counted PER CLIENT, never for the whole server.
+// The app sits behind a reverse proxy. Without "trust proxy" every request appears to come from the
+// proxy's own IP, so ALL users share one counter and get blocked together.
+// "1" = trust one proxy hop; raise it if there are more (e.g. Cloudflare + nginx = 2).
+app.set('trust proxy', 1);
+
+const jwt = require('jsonwebtoken');
+// Works with every express-rate-limit version (ipKeyGenerator only exists in v8+)
+const ipOf = (req) => {
+  const ip = req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
+  return typeof rateLimit.ipKeyGenerator === 'function' ? rateLimit.ipKeyGenerator(ip) : ip;
+};
+
+// Logged-in users are counted by user id (so students sharing the campus Wi-Fi IP don't use up each
+// other's allowance); everyone else by IP address.
+const keyByUserOrIp = (req) => {
+  const header = req.headers.authorization;
+  if (header && header.startsWith('Bearer ') && process.env.JWT_SECRET) {
+    try {
+      const payload = jwt.verify(header.slice(7), process.env.JWT_SECRET, {
+        issuer: 'title-allocation-system',
+        audience: 'title-allocation-users'
+      });
+      if (payload.userId) return 'user:' + payload.userId;
+    } catch (e) { /* invalid token: fall back to IP */ }
+  }
+  return 'ip:' + ipOf(req);
+};
+
+const tooMany = (message) => ({ message });
+
+// ON LOGIN PAGE - per IP address
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 5,
-  message: 'Too many login attempts, please try again later.'
+  max: 200,
+  limit: 200, // generous: a whole campus can share one IP
+  keyGenerator: (req) => 'ip:' + ipOf(req),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: tooMany('Too many login attempts, please try again later.')
 });
 app.use('/api/auth/login', loginLimiter);
 
-
-// GLOBAL
+// GLOBAL - per logged-in user, or per IP when not logged in
 const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 1000, // limit each IP to 100 requests per windowMs
-  message: 'Too many requests from this IP, please try again later.'
+  windowMs: 15 * 60 * 1000,
+  max: 1500,
+  limit: 1500,
+  keyGenerator: keyByUserOrIp,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: tooMany('Too many requests, please try again shortly.')
 });
 app.use(limiter);
 
 // CORS Configuration for Production
 const corsOptions = {
-  origin: process.env.CLIENT_URL || 'http://localhost:5000',
+  origin: process.env.CLIENT_URL || 'https://mdxmru.mdx-eshop.mu',
   credentials: true,
   optionsSuccessStatus: 200
 };
@@ -87,12 +126,58 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/system-settings', systemSettingsRoutes);
 app.use('/api/capacity-conflicts', capacityConflictRoutes);
 app.use('/api/second-markers', secondMarkerRoutes);
+app.use('/api/modules', moduleRoutes);
+app.use('/api/cohorts', cohortRoutes);
 
 
 // Serve frontend
-app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, '../frontend/index.html'));
+// app.get('*', (req, res) => {
+//  res.sendFile(path.join(__dirname, '../frontend/index.html'));
+// });
+
+
+// Serve static files from the frontend folder
+// app.use(express.static(path.join(__dirname, '../frontend')));
+
+// If no route matches, serve index.html
+// app.get('*', (req, res) => {
+//   res.sendFile(path.join(__dirname, '../frontend/index.html'));
+// });
+
+
+// Block ALL access to backend directory
+app.use('/backend', (req, res) => {
+  res.status(403).send('Access denied');
 });
+
+// Block access to sensitive files/directories
+const blockedPaths = ['/config', '/.env', '/node_modules', '/to_dump', '/.git', '/package.json', '/server.js'];
+blockedPaths.forEach(path => {
+  app.use(path, (req, res) => {
+    res.status(403).send('Access denied');
+  });
+});
+
+// Serve root (replace this with your actual frontend handler)
+app.get('/', (req, res) => {
+  // For example: res.sendFile(path.join(__dirname, 'frontend', 'index.html'));
+  res.send('Root page');
+});
+
+// Redirect everything else to '/'
+app.use((req, res, next) => {
+  if (req.path === '/') return next();
+  return res.redirect(302, '/'); // use 301 for permanent redirects if desired
+});
+
+// (Optional) If you want 404 at root for unmatched methods (e.g., POST /),
+// you can still add a final 404 handler, but note it may never be reached
+// if everything is redirected.
+// app.use((req, res) => {
+//   res.status(404).send('Not found');
+// });
+
+
 
 // Error handling middleware
 app.use((err, req, res, next) => {
@@ -109,12 +194,16 @@ app.use((req, res) => {
   res.status(404).json({ message: 'Route not found' });
 });
 
-// Database connection and server start
-connectDB().then(() => {
-  app.listen(PORT, () => {
-    console.log(`Server running in ${process.env.NODE_ENV} mode on port ${PORT}`);
+// Database connection and server start (only when run directly, so tests can import the app)
+if (require.main === module) {
+  connectDB().then(() => {
+    app.listen(PORT, () => {
+      console.log(`Server running in ${process.env.NODE_ENV} mode on port ${PORT}`);
+    });
+  }).catch(err => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
   });
-}).catch(err => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+}
+
+module.exports = app;

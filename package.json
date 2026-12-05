@@ -1,7 +1,7 @@
 {
   "name": "title-allocation-system",
-  "version": "1.0.0",
-  "description": "Title Allocation System using Gale-Shapley Algorithm",
+  "version": "1.0.1",
+  "description": "Title Allocation System",
   "main": "backend/server.js",
   "scripts": {
     "start": "node backend/server.js",
@@ -21,6 +21,9 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
-    "nodemon": "^3.1.10"
+    "autoprefixer": "^10.4.22",
+    "nodemon": "^3.1.10",
+    "postcss": "^8.5.6",
+    "tailwindcss": "^3.4.17"
   }
 }
