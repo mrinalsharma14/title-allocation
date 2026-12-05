@@ -100,7 +100,6 @@ frontend/
   ├── css/
   ├── js/              (includes cohort.js: module/cohort bar and management screen)
   └── index.html
-CHANGES.md             (change log of the module/cohort, archive and settings work)
 ```
 
 ---
