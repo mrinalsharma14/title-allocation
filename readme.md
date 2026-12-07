@@ -1,3 +1,4 @@
+[![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/mrinalsharma14/title-allocation?utm_source=readme&utm_medium=badge)
 # 🎓 Title Allocation System
 
 A comprehensive **web-based system** designed to manage student project title allocations, supervisor assignments, custom/proposed title proposals, and second marker assignments. The system supports role-based access (Admin, Module Admin, Supervisor, Student), enforces deadlines, and uses a custom algorithm inspired from Gale–Shapley algorithm for stable matching with supervisor capacity constraints. Everything is organised by **module and cohort**, and finished cohorts are kept as read-only archives.
@@ -101,6 +102,8 @@ frontend/
   ├── js/              (includes cohort.js: module/cohort bar and management screen)
   └── index.html
 ```
+
+[![Architecture diagram of mrinalsharma14/title-allocation](https://gitdiagram.com/mrinalsharma14/title-allocation/diagram.png)](https://gitdiagram.com/mrinalsharma14/title-allocation?utm_source=readme&utm_medium=picture)
 
 ---
 
