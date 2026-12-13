@@ -37,7 +37,10 @@ app.use(helmet({
       styleSrc: ["'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net"],
       fontSrc: ["'self'", "https://fonts.gstatic.com"],
       imgSrc: ["'self'", "data:", "https:"],
-      objectSrc: ["'none'"]
+      objectSrc: ["'none'"],
+      frameAncestors: ["'none'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"]
     },
   },
   crossOriginEmbedderPolicy: false
@@ -111,7 +114,41 @@ app.use(cors(corsOptions));
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
-app.use(express.static(path.join(__dirname, '../frontend')));
+
+// ---- PATH GUARD: must run BEFORE static and all routes ----
+const BLOCKED = new RegExp(
+  [
+    '^/(?:backend|config|node_modules|to_dump|tests?|scripts?)(?:/|$)',            // sensitive dirs
+    '(?:^|/)\\.(?!well-known(?:/|$))',                                              // dotfiles: .env, .git, .htaccess
+    '(?:^|/)(?:package(?:-lock)?\\.json|npm-shrinkwrap\\.json|yarn\\.lock|pnpm-lock\\.yaml|server\\.js|ecosystem\\.config\\.js|Dockerfile|docker-compose\\.ya?ml)$',
+    '\\.(?:env|map|bak|old|orig|sql|log|ya?ml|pem|key|crt|md|tex|sh)$'              // leftovers/backups
+  ].join('|'),
+  'i'
+);
+app.use((req, res, next) => {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(decodeURIComponent(req.path)); // double-decode defeats %252e%252e tricks
+  } catch (e) {
+    return res.status(400).send('Bad request');
+  }
+  if (
+    decoded.includes('\0') ||
+    decoded.includes('\\') ||
+    decoded.split('/').includes('..') ||
+    BLOCKED.test(req.path) ||
+    BLOCKED.test(decoded)
+  ) {
+    return res.status(404).send('Not found'); // 404, not 403: don't confirm the file exists
+  }
+  next();
+});
+
+app.use(express.static(path.join(__dirname, '../frontend'), {
+  dotfiles: 'deny',
+  redirect: false,
+  extensions: false
+}));
 
 // Routes
 app.use('/api/auth', authRoutes);
@@ -145,24 +182,27 @@ app.use('/api/cohorts', cohortRoutes);
 // });
 
 
-// Block ALL access to backend directory
-app.use('/backend', (req, res) => {
-  res.status(403).send('Access denied');
-});
-
-// Block access to sensitive files/directories
-const blockedPaths = ['/config', '/.env', '/node_modules', '/to_dump', '/.git', '/package.json', '/server.js'];
-blockedPaths.forEach(path => {
-  app.use(path, (req, res) => {
-    res.status(403).send('Access denied');
-  });
-});
+//// Block ALL access to backend directory
+//app.use('/backend', (req, res) => {
+//  res.status(403).send('Access denied');
+//});
+//
+//// Block access to sensitive files/directories
+//const blockedPaths = ['/config', '/.env', '/node_modules', '/to_dump', '/.git', '/package.json', '/server.js'];
+//blockedPaths.forEach(path => {
+//  app.use(path, (req, res) => {
+//    res.status(403).send('Access denied');
+//  });
+//});
 
 // Serve root (replace this with your actual frontend handler)
 app.get('/', (req, res) => {
   // For example: res.sendFile(path.join(__dirname, 'frontend', 'index.html'));
   res.send('Root page');
 });
+
+// Unknown API routes get JSON 404, not an HTML redirect
+app.use('/api', (req, res) => res.status(404).json({ message: 'Route not found' }));
 
 // Redirect everything else to '/'
 app.use((req, res, next) => {
